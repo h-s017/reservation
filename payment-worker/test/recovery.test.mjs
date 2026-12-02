@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './db.mjs';
+import {createOrder} from '../src/orders.mjs';
+import {recoverOrder} from '../src/recovery.mjs';
+import worker from '../src/index.mjs';
+const payload={slotIds:['s'],quantity:1,name:'Test',phone:'0912345678',email:'test@example.com',line:'',note:'',website:''};
+test('recovery is read-only, requires all fields and limits repeated requests',async()=>{
+ const db=fixture();const o=await createOrder(db,'test-hash',payload,false,{received:true});
+ const d={id:o.id,email:'TEST@example.com',phone:'0912-345-678'};
+ const r=await recoverOrder(db,d,'192.0.2.1',1000);
+ assert.equal(r.status,'PAID');assert.equal(r.course,o.course);assert.equal(r.slots.length,1);
+ for(const k of ['email','phone','name','access_hash','transfer','trade_no'])assert.equal(Object.hasOwn(r,k),false);
+ await assert.rejects(recoverOrder(db,{...d,email:'wrong@example.com'},'192.0.2.1',1000),/NOT_FOUND/);
+ await assert.rejects(recoverOrder(db,{...d,phone:'0999999999'},'192.0.2.2',1000),/NOT_FOUND/);
+ await assert.rejects(recoverOrder(db,{...d,id:'UNKNOWN'},'192.0.2.1',1000),/NOT_FOUND/);
+ await recoverOrder(db,d,'192.0.2.3',1000);await recoverOrder(db,d,'192.0.2.4',1000);
+ await assert.rejects(recoverOrder(db,d,'192.0.2.5',1000),/RATE_LIMIT/);
+ assert.equal(db.sqlite.prepare('SELECT status FROM orders WHERE id=?').get(o.id).status,'PAID');
+ assert.equal((await recoverOrder(db,d,'192.0.2.1',1901)).id,o.id);
+ const env={DB:db,SITE_ORIGIN:'https://reservation.example'};
+ const req=(path,origin)=>new Request('https://worker.example'+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},body:JSON.stringify(d)});
+ assert.equal((await worker.fetch(req('/orders/recover','https://other.example'),env)).status,403);
+ assert.equal((await worker.fetch(req('/orders/cancel',env.SITE_ORIGIN),env)).status,401);
+ assert.equal((await worker.fetch(req('/orders/checkout',env.SITE_ORIGIN),env)).status,401);
+});
