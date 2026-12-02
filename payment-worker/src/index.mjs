@@ -1,3 +1,4 @@
+import {recoverOrder} from './recovery.mjs';
 import {saveAccount,reconcileExpired} from './atm.mjs';
 import {focusSyncAction} from './focus-sync.mjs';
 import {checkout,sha256,verifyNotification,verifyAccount,equal} from './newebpay.mjs';
@@ -48,6 +49,11 @@ export default {
         if(!env.ADMIN_TOKEN||env.ADMIN_TOKEN.length<32||!equal(token,env.ADMIN_TOKEN))return reply({ok:false,error:'UNAUTHORIZED'},401);
         const raw=await request.text();if(raw.length>10000)return reply({ok:false},413);
         return reply({ok:true,...await adminAction(env.DB,url.pathname,JSON.parse(raw))});
+      }
+      if(url.pathname==='/orders/recover'){
+        try{const raw=await request.text();if(raw.length>2048)return reply({ok:false,error:'NOT_FOUND'},404);
+          return reply({ok:true,order:await recoverOrder(env.DB,JSON.parse(raw),request.headers.get('CF-Connecting-IP'))});
+        }catch(e){return reply({ok:false,error:e.message==='RATE_LIMIT'?'RATE_LIMIT':'NOT_FOUND'},e.message==='RATE_LIMIT'?429:404);}
       }
       if(!/^[a-f0-9]{64}$/.test(token))return reply({ok:false},401);
       const raw=await request.text();if(raw.length>10000)return reply({ok:false},413);

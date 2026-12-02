@@ -117,7 +117,7 @@ function savedPaymentSession(){
 function openOrderLookup(){
   clearTimeout(paymentPoll);paymentSession=savedPaymentSession();
   $('lookupMessage').textContent=paymentSession?'可使用此分頁保留的訂單紀錄查詢最新狀態。':'此分頁沒有可查詢的訂單紀錄。請回到原報名分頁，或聯繫官方 LINE 協助查詢。';
-  $('lookupOrder').hidden=!paymentSession;$('lookupOrder').disabled=false;
+  $('recoverResult').hidden=true;$('recoverResult').textContent='';$('recoverOrderForm').reset();$('lookupOrder').hidden=!paymentSession;$('lookupOrder').disabled=false;
   show('Orders');
 }
 $('myOrders').onclick=e=>{e.preventDefault();openOrderLookup();};
@@ -149,3 +149,17 @@ async function restorePayment() {
     }
   } catch(e){if(e.code==='NOT_FOUND'&&!paymentSession.id){paymentSession=null;sessionStorage.removeItem(paymentStorageKey);show(1);return;}$('doneTitle').textContent='確認付款狀態';$('paymentCheck').style.display='none';$('doneBody').textContent=e.message;$('checkPayment').hidden=false;$('checkPayment').onclick=refreshPayment;show('Done');}
 }
+
+$('recoverOrderForm').onsubmit=async e=>{
+  e.preventDefault();const btn=$('recoverSubmit'),out=$('recoverResult');
+  btn.disabled=true;out.hidden=false;out.textContent='正在查詢…';
+  try{
+    const r=await fetch(C.PAYMENT_API.replace(/\/$/,'')+'/orders/recover',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({id:$('recoverId').value.trim(),email:$('recoverEmail').value.trim(),phone:$('recoverPhone').value.trim()})});
+    const j=await r.json();if(!r.ok||!j.ok)throw new Error(r.status===429?'查詢次數過多，請稍後再試或聯繫官方 LINE。':'無法驗證訂單，請核對原報名資料或聯繫官方 LINE。');
+    const o=j.order,status={PAID:'已付款',PENDING:'付款確認中',FAILED:'付款未完成',CANCELLED:'已取消',LINE_CONFIRMATION:'待教室確認'}[o.status]||'請聯繫官方 LINE';
+    out.innerHTML='<b>'+esc(status)+'</b><br>'+orderDetails(o);
+    if(o.cancellation_status==='REFUNDED')out.insertAdjacentHTML('afterbegin','退款已確認<br>');
+    else if(o.cancellation_status==='REFUND_PENDING')out.insertAdjacentHTML('afterbegin','退款處理中<br>');
+    $('recoverOrderForm').reset();
+  }catch(e){out.textContent=e.message||'目前無法查詢，請聯繫官方 LINE。';}finally{btn.disabled=false;}
+};
