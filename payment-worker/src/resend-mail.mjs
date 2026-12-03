@@ -1,3 +1,4 @@
+import {rsvpLink} from './rsvp.mjs';
 import {renderReservationMail,templateForCourse,templates} from './reservation-mail.mjs';
 import {sql} from './orders.mjs';
 const now=()=>Math.floor(Date.now()/1000);
@@ -28,7 +29,7 @@ export async function sendResend(env,to,mail,key,fetcher=(...args)=>fetch(...arg
 // Keep the original provider key and body. Retry only test attempts, within a conservative
 // 23-hour window of the first claim (Resend retains idempotency keys for 24 hours).
 // Each retry must atomically claim after the latest terminal record; no overlapping sends.
-async function deliver(env,key,to,mail,fetcher,{retryTest=false}={}){
+export async function deliver(env,key,to,mail,fetcher,{retryTest=false}={}){
  if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)return {state:'configuration',key,diagnostic:{code:'CONFIGURATION',status:null,provider:null}};
  const db=env.DB,t=now();
  const existing=await sql(db,"SELECT id,action,target,created_at FROM admin_audit WHERE (target=? OR (action='MAIL_ACCEPTED' AND substr(target,1,?)=?)) AND action IN ('MAIL_CLAIM','MAIL_ACCEPTED','MAIL_REJECTED','MAIL_UNCONFIRMED') ORDER BY id DESC LIMIT 1",key,key.length+1,key+':').first();
@@ -66,9 +67,9 @@ export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  // Fixed owner mailbox; failed or ambiguous attempts reuse the original key and payload.
  const kinds=d.kind==='all'?['overture','experience','kpia']:[d.kind],results=[];
  for(const kind of kinds){
- const key='reservation-test-v1-'+new Date().toISOString().slice(0,10)+'-'+kind;
+ const key='reservation-test-v2-'+new Date().toISOString().slice(0,10)+'-'+kind;
  const order={id:'TEST-SAMPLE',course:templates[kind].title,quantity:2,booking_unit:'位',slots:[{date:'示範日期',time:'14:00–16:00'}],location:'示範上課地點',address:'示範地址'};
- results.push({kind,...await deliver(env,key,'hanasscent@gmail.com',renderReservationMail(kind,order,{test:true}),fetcher,{retryTest:true})});
+ results.push({kind,...await deliver(env,key,'hanasscent@gmail.com',renderReservationMail(kind,order,{test:true,rsvpUrl:await rsvpLink(env,'test-rsvp-v2-'+new Date().toISOString().slice(0,10)+'-'+kind)}),fetcher,{retryTest:true})});
  }
  return {results};
  }
@@ -83,7 +84,7 @@ export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  const kind=templateForCourse(order.course_id);if(!kind)fail('UNKNOWN_TEMPLATE');
  const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at,s.id',order.id).all();
  if(!slots.results.length||d.expectedSessions!==slots.results.map(s=>s.date+' '+s.time).join(' / '))fail('ORDER_STATE_CONFLICT');
- const mail=renderReservationMail(kind,{...order,slots:slots.results,location,address},{manual:true});
+ const mail=renderReservationMail(kind,{...order,slots:slots.results,location,address},{rsvpUrl:await rsvpLink(env,order.id)});
  return {results:[{kind,...await deliver(env,'reservation-confirmation-'+order.id,order.email,mail,fetcher)}]};
  }
  if(path==='/api/admin/mail/send'){

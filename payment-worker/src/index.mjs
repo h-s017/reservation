@@ -1,4 +1,5 @@
-import {mailAdmin} from './resend-mail.mjs';
+import {rsvpRequest} from './rsvp.mjs';
+import {mailAdmin,deliver} from './resend-mail.mjs';
 import {requestOtp,verifyOtp,cleanOtp} from './otp.mjs';
 import {recoverOrder} from './recovery.mjs';
 import {saveAccount,reconcileExpired} from './atm.mjs';
@@ -11,6 +12,7 @@ export default {
   async fetch(request,env){
     const url=new URL(request.url),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     const reply=(data,status=200)=>Response.json(data,{status,headers});
+    if(url.pathname==='/rsvp')return rsvpRequest(request,env,(id,mail)=>deliver(env,'rsvp-notify-'+id,'hanasscent@gmail.com',mail,(...args)=>fetch(...args)));
     if(url.pathname==='/payment/return'&&['GET','POST'].includes(request.method)){
       // Diagnostic only: ReturnURL never changes payment state or authorizes a booking.
       if(request.method==='POST')try{const form=await request.formData();const code=String(form.get('Status')||'UNKNOWN');if(/^[A-Z0-9_]{1,40}$/.test(code))await env.DB.prepare('INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)').bind('UNVERIFIED_RETURN_CODE',code,Math.floor(Date.now()/1000)).run();}catch(_){}
