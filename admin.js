@@ -113,7 +113,7 @@ function refundActions(o,actions){
 el('mailTest').onclick=async()=>{
  if(!confirm('透過 Resend 寄送選定模板至品牌測試信箱？'))return;
  const b=el('mailTest');b.disabled=true;
- try{const j=await api('mail/test',{kind:el('mailKind').value,confirmed:true});el('mailResult').textContent=j.results.map(r=>r.kind+'：'+({accepted:'Resend 已接受',duplicate_or_pending:'已處理或待核對（不重寄）',rejected:'Resend 拒絕',unconfirmed:'結果未確認'}[r.state]||r.state)+(r.id?' / '+r.id:'')).join('\n');}
+ try{const j=await api('mail/test',{kind:el('mailKind').value,confirmed:true});el('mailResult').textContent=j.results.map(r=>r.kind+'：'+({accepted:'Resend 已接受',duplicate_or_pending:'寄送處理中或待核對',already_accepted:'已接受（不重寄）',retry_cooldown:'請間隔 10 秒再測試',retry_limit:'已達安全重試上限',retry_window_expired:'重試期限已過，請先核對 Resend',configuration:'Resend 金鑰未設定或格式不符',rejected:'Resend 拒絕',unconfirmed:'結果未確認'}[r.state]||r.state)+(r.id?' / '+r.id:'')+(r.diagnostic?' / '+r.diagnostic.code+(r.diagnostic.status?' HTTP '+r.diagnostic.status:'')+(r.diagnostic.provider?' / '+r.diagnostic.provider:''):'')).join('\n');}
  catch(e){el('mailResult').textContent=e.message;}finally{b.disabled=false;}
 };
 el('mailLogs').onclick=async()=>{try{const j=await api('mail/logs');el('mailResult').textContent=j.records.map(r=>new Date(r.created_at*1000).toLocaleString('zh-TW')+' '+r.action+' '+r.target).join('\n')||'尚無紀錄';}catch(e){el('mailResult').textContent=e.message;}};
