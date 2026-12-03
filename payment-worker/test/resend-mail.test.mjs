@@ -1,0 +1,22 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {fixture} from './db.mjs';import {mailAdmin,sendResend} from '../src/resend-mail.mjs';import worker from '../src/index.mjs';
+const env=()=>({DB:fixture(),RESEND_API_KEY:'test-secret-not-real',ADMIN_TOKEN:'a'.repeat(40),SITE_ORIGIN:'https://reservation.hanascent.com'});
+test('three fixed-recipient test mails, duplicate prevention and logs',async()=>{
+ const e=env(),seen=[];const fake=async(url,req)=>{assert.equal(url,'https://api.resend.com/emails');const d=JSON.parse(req.body);assert.deepEqual(d.to,['hanasscent@gmail.com']);assert.match(d.subject,/測試信/);assert.match(req.headers['Idempotency-Key'],/^reservation-test/);seen.push(d);return {ok:true,json:async()=>({id:'fake-'+seen.length})};};
+ const a=await mailAdmin(e,'/api/admin/mail/test',{kind:'all',confirmed:true},fake);assert.equal(a.results.length,3);assert.ok(a.results.every(x=>x.state==='accepted'));assert.equal(seen.length,3);
+ const b=await mailAdmin(e,'/api/admin/mail/test',{kind:'all',confirmed:true},fake);assert.ok(b.results.every(x=>x.state==='duplicate_or_pending'));assert.equal(seen.length,3);
+ const logs=await mailAdmin(e,'/api/admin/mail/logs',{});assert.equal(logs.records.length,6);assert.ok(logs.records.every(x=>!x.target.includes('@')));
+});
+test('ambiguous delivery is not retried; disabled production and invalid kind',async()=>{
+ const e=env();let n=0;const fake=async()=>{n++;throw Error('network');};
+ const d={kind:'kpia',confirmed:true};assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'unconfirmed');
+ assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'duplicate_or_pending');assert.equal(n,1);
+ await assert.rejects(mailAdmin(e,'/api/admin/mail/send',{id:'x',confirmed:true},fake),/MAIL_DISABLED/);
+ await assert.rejects(mailAdmin(e,'/api/admin/mail/test',{kind:'bad',confirmed:true},fake),/BAD_REQUEST/);
+});
+test('admin mail route rejects unauthenticated and cross-origin requests',async()=>{
+ const e=env(),url='https://worker.example/api/admin/mail/test';
+ for(const [origin,token,status] of [['https://worker.example','bad',401],['https://evil.example',e.ADMIN_TOKEN,403]]){
+ const r=await worker.fetch(new Request(url,{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token},body:'{"kind":"all","confirmed":true}'}),e);assert.equal(r.status,status);
+ }
+});
