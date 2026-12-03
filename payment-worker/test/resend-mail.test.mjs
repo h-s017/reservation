@@ -4,13 +4,17 @@ const env=()=>({DB:fixture(),RESEND_API_KEY:'test-secret-not-real',ADMIN_TOKEN:'
 test('three fixed-recipient test mails, duplicate prevention and logs',async()=>{
  const e=env(),seen=[];const fake=async(url,req)=>{assert.equal(url,'https://api.resend.com/emails');const d=JSON.parse(req.body);assert.deepEqual(d.to,['hanasscent@gmail.com']);assert.match(d.subject,/測試信/);assert.match(req.headers['Idempotency-Key'],/^reservation-test/);seen.push(d);return {ok:true,json:async()=>({id:'fake-'+seen.length})};};
  const a=await mailAdmin(e,'/api/admin/mail/test',{kind:'all',confirmed:true},fake);assert.equal(a.results.length,3);assert.ok(a.results.every(x=>x.state==='accepted'));assert.equal(seen.length,3);
- const b=await mailAdmin(e,'/api/admin/mail/test',{kind:'all',confirmed:true},fake);assert.ok(b.results.every(x=>x.state==='duplicate_or_pending'));assert.equal(seen.length,3);
+ const b=await mailAdmin(e,'/api/admin/mail/test',{kind:'all',confirmed:true},fake);assert.ok(b.results.every(x=>x.state==='already_accepted'));assert.equal(seen.length,3);
  const logs=await mailAdmin(e,'/api/admin/mail/logs',{});assert.equal(logs.records.length,6);assert.ok(logs.records.every(x=>!x.target.includes('@')));
 });
-test('ambiguous delivery is not retried; disabled production and invalid kind',async()=>{
+test('ambiguous delivery retries using the original key; disabled production and invalid kind',async()=>{
  const e=env();let n=0;const fake=async()=>{n++;throw Error('network');};
  const d={kind:'kpia',confirmed:true};assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'unconfirmed');
- assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'duplicate_or_pending');assert.equal(n,1);
+ assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'retry_cooldown');assert.equal(n,1);
+ e.DB.sqlite.exec("UPDATE admin_audit SET created_at=created_at-11");
+ const retry=await mailAdmin(e,'/api/admin/mail/test',d,async(url,req)=>{n++;assert.match(req.headers['Idempotency-Key'],/^reservation-test-v1-.*-kpia$/);return {ok:true,status:200,json:async()=>({id:'retry-ok'})};});
+ assert.equal(retry.results[0].state,'accepted');assert.equal(n,2);
+ assert.equal((await mailAdmin(e,'/api/admin/mail/test',d,fake)).results[0].state,'already_accepted');
  await assert.rejects(mailAdmin(e,'/api/admin/mail/send',{id:'x',confirmed:true},fake),/MAIL_DISABLED/);
  await assert.rejects(mailAdmin(e,'/api/admin/mail/test',{kind:'bad',confirmed:true},fake),/BAD_REQUEST/);
 });
@@ -19,4 +23,17 @@ test('admin mail route rejects unauthenticated and cross-origin requests',async(
  for(const [origin,token,status] of [['https://worker.example','bad',401],['https://evil.example',e.ADMIN_TOKEN,403]]){
  const r=await worker.fetch(new Request(url,{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token},body:'{"kind":"all","confirmed":true}'}),e);assert.equal(r.status,status);
  }
+});
+
+test('HTTP diagnostics retain only allowlisted code and status',async()=>{
+ const e=env();const result=await mailAdmin(e,'/api/admin/mail/test',{kind:'kpia',confirmed:true},async()=>({ok:false,status:403,json:async()=>({name:'validation_error',message:'private secret@example.com'})}));
+ assert.deepEqual(result.results[0].diagnostic,{code:'HTTP_FORBIDDEN',status:403,provider:'validation_error'});
+ const logs=await mailAdmin(e,'/api/admin/mail/logs',{});assert.ok(JSON.stringify(logs).includes('HTTP_FORBIDDEN'));assert.ok(!JSON.stringify(logs).includes('secret@example.com'));
+});
+test('old unconfirmed claim can retry; concurrent requests cannot both send',async()=>{
+ const e=env(),d={kind:'kpia',confirmed:true},key='reservation-test-v1-'+new Date().toISOString().slice(0,10)+'-kpia';
+ e.DB.sqlite.prepare('INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)').run('MAIL_CLAIM',key,Math.floor(Date.now()/1000)-30);
+ e.DB.sqlite.prepare('INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)').run('MAIL_UNCONFIRMED',key,Math.floor(Date.now()/1000)-29);
+ let n=0;const fake=async(url,req)=>{n++;assert.equal(req.headers['Idempotency-Key'],key);return {ok:true,status:200,json:async()=>({id:'old-retry'})};};
+ await Promise.all([mailAdmin(e,'/api/admin/mail/test',d,fake),mailAdmin(e,'/api/admin/mail/test',d,fake)]);assert.equal(n,1);
 });

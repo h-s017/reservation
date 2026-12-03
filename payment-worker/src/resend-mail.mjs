@@ -2,40 +2,70 @@ import {renderReservationMail,templateForCourse,templates} from './reservation-m
 import {sql} from './orders.mjs';
 const now=()=>Math.floor(Date.now()/1000);
 const fail=code=>{throw Error(code)};
-export async function sendResend(env,to,mail,key,fetcher=fetch){
- if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)fail('CONFIGURATION');
- if(typeof to!=='string'||to.length>100||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))fail('BAD_REQUEST');
- const r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({from:'HANA SCENT ARTIST <no-reply@auth.hanascent.com>',to:[to],...mail})});
- if(!r.ok)fail('RESEND_REJECTED');
- const data=await r.json();if(typeof data.id!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(data.id))fail('RESEND_UNCONFIRMED');
+// Never retain raw provider response, exception messages, credentials or recipient data.
+const providerCodes=new Set(['validation_error','missing_required_field','invalid_access','invalid_api_key','missing_api_key','restricted_api_key','invalid_from_address','invalid_parameter','invalid_idempotency_key','invalid_idempotent_request','concurrent_idempotent_requests','rate_limit_exceeded','daily_quota_exceeded','monthly_quota_exceeded','internal_server_error','application_error','not_found','method_not_allowed','security_error']);
+function diagnostic(code,status=null,provider=null){const e=new Error(code);e.diagnostic={code,status,provider};return e;}
+export async function sendResend(env,to,mail,key,fetcher=(...args)=>fetch(...args)){
+ if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)throw diagnostic('CONFIGURATION');
+ if(typeof to!=='string'||to.length>100||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))throw diagnostic('BAD_REQUEST');
+ let r;
+ try{
+ // Wrap the native fetch rather than invoking a detached Worker binding.
+ r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({from:'HANA SCENT ARTIST <no-reply@auth.hanascent.com>',to:[to],...mail})});
+ }catch(e){throw diagnostic(e?.name==='TimeoutError'||e?.name==='AbortError'?'NETWORK_TIMEOUT':e?.name==='TypeError'?'NETWORK_TYPE_ERROR':'NETWORK_ERROR');}
+ const status=Number.isInteger(r.status)&&r.status>=100&&r.status<=599?r.status:null;
+ let data;try{data=await r.json();}catch{throw diagnostic(r.ok?'RESPONSE_NOT_JSON':'HTTP_RESPONSE_NOT_JSON',status);}
+ if(!r.ok){
+ const provider=providerCodes.has(data?.name)?data.name:null;
+ throw diagnostic(status===401?'HTTP_AUTH':status===403?'HTTP_FORBIDDEN':status===429?'HTTP_RATE_LIMIT':status===409?'HTTP_CONFLICT':status>=500?'HTTP_SERVER':'HTTP_REJECTED',status,provider);
+ }
+ if(typeof data?.id!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(data.id))throw diagnostic('RESPONSE_MISSING_ID',status);
  return data.id;
 }
-// Atomic claim in existing D1 audit table: no schema change, no mailbox or body in logs.
-// An ambiguous delivery is never automatically retried, even after provider key expiry.
-async function deliver(env,key,to,mail,fetcher){
- if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)fail('CONFIGURATION');
+// Keep the original provider key and body. Retry only test attempts, within a conservative
+// 23-hour window of the first claim (Resend retains idempotency keys for 24 hours).
+// Each retry must atomically claim after the latest terminal record; no overlapping sends.
+async function deliver(env,key,to,mail,fetcher,{retryTest=false}={}){
+ if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)return {state:'configuration',key,diagnostic:{code:'CONFIGURATION',status:null,provider:null}};
  const db=env.DB,t=now();
- const claim=await sql(db,"INSERT INTO admin_audit(action,target,created_at) SELECT 'MAIL_CLAIM',?,? WHERE NOT EXISTS(SELECT 1 FROM admin_audit WHERE action='MAIL_CLAIM' AND target=?)",key,t,key).run();
+ const existing=await sql(db,"SELECT id,action,target,created_at FROM admin_audit WHERE (target=? OR (action='MAIL_ACCEPTED' AND substr(target,1,?)=?)) AND action IN ('MAIL_CLAIM','MAIL_ACCEPTED','MAIL_REJECTED','MAIL_UNCONFIRMED') ORDER BY id DESC LIMIT 1",key,key.length+1,key+':').first();
+ if(existing?.action==='MAIL_ACCEPTED')return {state:'already_accepted',key,id:existing.target.slice(key.length+1)};
+ if(existing){
+ if(!retryTest||existing.action==='MAIL_CLAIM')return {state:'duplicate_or_pending',key};
+ const first=await sql(db,"SELECT MIN(created_at) AS first_at,COUNT(*) AS attempts FROM admin_audit WHERE action='MAIL_CLAIM' AND target=?",key).first();
+ if(t-first.first_at>=23*3600)return {state:'retry_window_expired',key};
+ if(t-existing.created_at<10)return {state:'retry_cooldown',key};
+ if(first.attempts>=5)return {state:'retry_limit',key};
+ }
+ const claim=await sql(db,"INSERT INTO admin_audit(action,target,created_at) SELECT 'MAIL_CLAIM',?,? WHERE COALESCE((SELECT id FROM admin_audit WHERE (target=? OR (action='MAIL_ACCEPTED' AND substr(target,1,?)=?)) AND action IN ('MAIL_CLAIM','MAIL_ACCEPTED','MAIL_REJECTED','MAIL_UNCONFIRMED') ORDER BY id DESC LIMIT 1),0)=?",key,t,key,key.length+1,key+':',existing?.id||0).run();
  if(claim.meta.changes!==1)return {state:'duplicate_or_pending',key};
  let id;
  try{id=await sendResend(env,to,mail,key,fetcher);}
- catch(e){const state=e.message==='RESEND_REJECTED'?'rejected':'unconfirmed';await sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)','MAIL_'+state.toUpperCase(),key,now()).run();return {state,key};}
+ catch(e){
+ const detail=e.diagnostic||{code:'INTERNAL_SEND_ERROR',status:null,provider:null};
+ const state=detail.status>=400&&detail.status<500&&detail.status!==409?'rejected':'unconfirmed';
+ await db.batch([
+ sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)','MAIL_DIAGNOSTIC',key+':'+JSON.stringify(detail),now()),
+ sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)','MAIL_'+state.toUpperCase(),key,now())
+ ]);
+ return {state,key,diagnostic:detail};
+ }
  await sql(db,"INSERT INTO admin_audit(action,target,created_at) VALUES('MAIL_ACCEPTED',?,?)",key+':'+id,now()).run();
  return {state:'accepted',key,id};
 }
-export async function mailAdmin(env,path,d,fetcher=fetch){
+export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  if(path==='/api/admin/mail/logs'){
- const r=await sql(env.DB,"SELECT action,target,created_at FROM admin_audit WHERE action IN ('MAIL_CLAIM','MAIL_ACCEPTED','MAIL_REJECTED','MAIL_UNCONFIRMED') ORDER BY id DESC LIMIT 100").all();return {records:r.results};
+ const r=await sql(env.DB,"SELECT action,target,created_at FROM admin_audit WHERE action IN ('MAIL_CLAIM','MAIL_ACCEPTED','MAIL_REJECTED','MAIL_UNCONFIRMED','MAIL_DIAGNOSTIC') ORDER BY id DESC LIMIT 100").all();return {records:r.results};
  }
  if(d?.confirmed!==true)fail('BAD_REQUEST');
  if(path==='/api/admin/mail/test'){
  if(!['overture','experience','kpia','all'].includes(d.kind))fail('BAD_REQUEST');
- // Fixed owner mailbox, one batch per UTC day per template; retries cannot send duplicates.
+ // Fixed owner mailbox; failed or ambiguous attempts reuse the original key and payload.
  const kinds=d.kind==='all'?['overture','experience','kpia']:[d.kind],results=[];
  for(const kind of kinds){
  const key='reservation-test-v1-'+new Date().toISOString().slice(0,10)+'-'+kind;
  const order={id:'TEST-SAMPLE',course:templates[kind].title,quantity:2,booking_unit:'位',slots:[{date:'示範日期',time:'14:00–16:00'}],location:'示範上課地點',address:'示範地址'};
- results.push({kind,...await deliver(env,key,'hanasscent@gmail.com',renderReservationMail(kind,order,{test:true}),fetcher)});
+ results.push({kind,...await deliver(env,key,'hanasscent@gmail.com',renderReservationMail(kind,order,{test:true}),fetcher,{retryTest:true})});
  }
  return {results};
  }
