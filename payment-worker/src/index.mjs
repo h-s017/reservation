@@ -1,3 +1,4 @@
+import {requestOtp,verifyOtp,cleanOtp} from './otp.mjs';
 import {recoverOrder} from './recovery.mjs';
 import {saveAccount,reconcileExpired} from './atm.mjs';
 import {focusSyncAction} from './focus-sync.mjs';
@@ -5,7 +6,7 @@ import {newsletterBridgeConfigured,newsletterOptinAvailable,syncPaidNewsletterCo
 import {checkout,sha256,verifyNotification,verifyAccount,equal} from './newebpay.mjs';
 import {createOrder,ownedOrder,startCheckout,cancelOrder,notifyOrder,listSlots,expireDrafts,adminAction,publicOrder} from './orders.mjs';
 export default {
-  async scheduled(event,env,ctx){ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env),syncPaidNewsletterConsents(env.DB,env)]));},
+  async scheduled(event,env,ctx){ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env),syncPaidNewsletterConsents(env.DB,env),cleanOtp(env.DB)]));},
   async fetch(request,env){
     const url=new URL(request.url),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     const reply=(data,status=200)=>Response.json(data,{status,headers});
@@ -54,6 +55,12 @@ export default {
         if(!env.ADMIN_TOKEN||env.ADMIN_TOKEN.length<32||!equal(token,env.ADMIN_TOKEN))return reply({ok:false,error:'UNAUTHORIZED'},401);
         const raw=await request.text();if(raw.length>10000)return reply({ok:false},413);
         return reply({ok:true,...await adminAction(env.DB,url.pathname,JSON.parse(raw))});
+      }
+      if(['/orders/otp/request','/orders/otp/verify'].includes(url.pathname)){
+        try{const raw=await request.text();if(raw.length>2048)return reply({ok:false,error:'NOT_FOUND'},404);
+          const result=await (url.pathname.endsWith('/request')?requestOtp:verifyOtp)(env,JSON.parse(raw),request.headers.get('CF-Connecting-IP'));
+          return reply({ok:true,...result});
+        }catch(e){const code=['RATE_LIMIT','CONFIGURATION'].includes(e.message)?e.message:'NOT_FOUND';return reply({ok:false,error:code},code==='RATE_LIMIT'?429:code==='CONFIGURATION'?503:404);}
       }
       if(url.pathname==='/orders/recover'){
         try{const raw=await request.text();if(raw.length>2048)return reply({ok:false,error:'NOT_FOUND'},404);
