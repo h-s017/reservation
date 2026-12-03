@@ -1,10 +1,11 @@
 import {recoverOrder} from './recovery.mjs';
 import {saveAccount,reconcileExpired} from './atm.mjs';
 import {focusSyncAction} from './focus-sync.mjs';
+import {newsletterBridgeConfigured,newsletterOptinAvailable,syncPaidNewsletterConsents} from './newsletter-bridge.mjs';
 import {checkout,sha256,verifyNotification,verifyAccount,equal} from './newebpay.mjs';
 import {createOrder,ownedOrder,startCheckout,cancelOrder,notifyOrder,listSlots,expireDrafts,adminAction,publicOrder} from './orders.mjs';
 export default {
-  async scheduled(event,env,ctx){ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env)]));},
+  async scheduled(event,env,ctx){ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env),syncPaidNewsletterConsents(env.DB,env)]));},
   async fetch(request,env){
     const url=new URL(request.url),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     const reply=(data,status=200)=>Response.json(data,{status,headers});
@@ -17,6 +18,10 @@ export default {
       let stage='PARSE';
       try{const raw=await request.text();if(raw.length>40000)return reply({ok:false},413);const type=request.headers.get('Content-Type')||'';const form=type.toLowerCase().startsWith('multipart/form-data')?await new Response(raw,{headers:{'Content-Type':type}}).formData():new URLSearchParams(raw);if(url.pathname==='/payment/account'){stage='ACCOUNT';await saveAccount(env.DB,await verifyAccount(form,env));return new Response(null,{status:303,headers:{...headers,Location:env.SITE_ORIGIN+'/?payment=return'}});}stage='VERIFY';const notification=await verifyNotification(form,env);stage='UPDATE';await notifyOrder(env.DB,notification);return new Response('SUCCESS',{headers});}
       catch(error){const code=['CONFIGURATION','INVALID_NOTIFICATION','NOT_FOUND','AMOUNT_MISMATCH','PAYMENT_PENDING','TRADE_CONFLICT'].includes(error.message)||/^ACCOUNT_(MPG[0-9]{5}|PROVIDER_FAILED|METHOD|BANK|NUMBER|EXPIRY_FORMAT|EXPIRY_DATE|DEADLINE_MISMATCH)$/.test(error.message)?error.message:'PROCESSING_ERROR';try{await env.DB.prepare('INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)').bind('NOTIFY_REJECTED',stage+':'+code+':'+(['Error','TypeError','SyntaxError','OperationError'].includes(error.name)?error.name:'OTHER'),Math.floor(Date.now()/1000)).run();}catch(_){}return reply({ok:false,error:'NOTIFICATION_NOT_ACCEPTED'},503);}
+    }
+    if(url.pathname==='/api/capabilities'&&request.method==='GET'){
+      if(request.headers.get('Origin')===env.SITE_ORIGIN)headers['Access-Control-Allow-Origin']=env.SITE_ORIGIN;
+      return reply({ok:true,newsletterOptInAvailable:await newsletterOptinAvailable(env.DB,env)});
     }
     if(url.pathname==='/api/slots'&&request.method==='GET'){
       if(request.headers.get('Origin')===env.SITE_ORIGIN)headers['Access-Control-Allow-Origin']=env.SITE_ORIGIN;
@@ -59,8 +64,11 @@ export default {
       const raw=await request.text();if(raw.length>10000)return reply({ok:false},413);
       const d=JSON.parse(raw),hash=await sha256(token);let order,payment;
       if(url.pathname==='/orders'||url.pathname==='/contest'){
-        const {slotIds,name,phone,email,line,note,website,quantity}=d;
-        order=await createOrder(env.DB,hash,{slotIds,name,phone,email,line,note,website,quantity},url.pathname==='/contest');
+        const {slotIds,name,phone,email,line,note,website,quantity,newsletterOptIn}=d;
+        if(newsletterOptIn===true&&
+          (!newsletterBridgeConfigured(env)||!await newsletterOptinAvailable(env.DB,env)))throw Error('CONFIGURATION');
+        order=await createOrder(env.DB,hash,{slotIds,name,phone,email,line,note,website,quantity,
+          newsletterOptIn:newsletterOptIn===true},url.pathname==='/contest');
       }else if(url.pathname==='/orders/status')order=await ownedOrder(env.DB,hash,d.id);
       else if(url.pathname==='/orders/cancel')order=await cancelOrder(env.DB,hash,d.id);
       else if(url.pathname==='/orders/checkout'){
