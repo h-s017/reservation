@@ -17,8 +17,24 @@ async function paymentAPI(path,data={}) {
   if(j.order){paymentOrder=j.order;paymentSession.id=j.order.id;sessionStorage.setItem(paymentStorageKey,JSON.stringify(paymentSession));}
   return j;
 }
+// The checkbox remains invisible unless the reservation Worker confirms that
+// payment-gated consent storage and the server-side subscription bridge are ready.
+let newsletterCapabilitiesPromise=null;
+async function showBookingNewsletterOptin(){
+  const holder=$('newsletterChoice'),check=$('fNewsletterOptin');
+  if(!holder||!check)return;
+  if(!newsletterCapabilitiesPromise){
+    newsletterCapabilitiesPromise=fetch(C.PAYMENT_API.replace(/\/$/,'')+'/api/capabilities',{cache:'no-store'})
+      .then(async response=>response.ok?(await response.json()).newsletterOptInAvailable===true:false)
+      .catch(()=>false);
+  }
+  const available=await newsletterCapabilitiesPromise;
+  holder.hidden=!available;
+  if(!available)check.checked=false;
+}
 function renderRegistration() {
   $('registrationFields').hidden=false;$('contestFields').hidden=true;
+  void showBookingNewsletterOptin();
   const unit=S.course.unit||'位',max=Math.max(0,Math.min(100,...S.slots.map(s=>s.capacity-s.booked)));
   $('quantityLabel').textContent=unit==='組'?'報名組數（每組 2 位） *':'報名人數 *';
   $('fQuantity').innerHTML=Array.from({length:max},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+' '+unit+(unit==='組'?'（'+((i+1)*2)+' 位）':'')+'</option>').join('');
@@ -41,7 +57,7 @@ async function prepareOrder() {
   if(!validateSlots())return;
   const quantity=Number($('fQuantity').value);
   if(!Number.isInteger(quantity)||quantity<1||S.slots.some(s=>quantity>s.capacity-s.booked)){showMsg('所選場次剩餘名額不足，請重新選擇人數與場次。');return;}
-  const payload={quantity,slotIds:S.slots.map(s=>s.id),name:$('fName').value.trim(),phone:$('fPhone').value.trim(),email:$('fEmail').value.trim(),line:$('fLine').value.trim(),note:$('fNote').value.trim(),website:$('fWebsite').value};
+  const payload={quantity,slotIds:S.slots.map(s=>s.id),name:$('fName').value.trim(),phone:$('fPhone').value.trim(),email:$('fEmail').value.trim(),line:$('fLine').value.trim(),note:$('fNote').value.trim(),website:$('fWebsite').value,newsletterOptIn:!$('newsletterChoice').hidden&&$('fNewsletterOptin').checked===true};
   if(!payload.name||!/^[0-9+\-() ]{7,20}$/.test(payload.phone)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)){showMsg('請填寫姓名、有效手機與 Email。');return;}
   $('toStep5').disabled=true;
   try {
