@@ -6,7 +6,7 @@ function cell(row,text){const td=document.createElement('td');td.textContent=tex
 function heading(names){el('head').replaceChildren();const r=document.createElement('tr');for(const name of names){const th=document.createElement('th');th.textContent=name;r.appendChild(th);}el('head').appendChild(r);el('rows').replaceChildren();}
 async function orders(before,beforeId){
   const j=await api('orders',before?{before,beforeId}:{});currentOrders=j.orders;heading(['訂單／建立時間','課程／場次','聯絡資料','金額／付款','操作']);
-  for(const o of j.orders){const row=document.createElement('tr');cell(row,o.id+'\n'+new Date(o.created_at*1000).toLocaleString('zh-TW'));cell(row,o.course+'\n'+o.variant+'\n'+(o.quantity||1)+' '+(o.booking_unit||'位')+'\n'+o.sessions);cell(row,[o.name,o.phone,o.email,o.line,o.note].join('\n'));cell(row,'NT$ '+o.amount+'\n'+(o.booking_cancelled_at?'預約已取消\n付款紀錄：':'')+(o.payment_status||o.status)+'\n'+(o.trade_no||''));const actions=cell(row,'');refundActions(o,actions);
+  for(const o of j.orders){const row=document.createElement('tr');cell(row,o.id+'\n'+new Date(o.created_at*1000).toLocaleString('zh-TW'));cell(row,o.course+'\n'+o.variant+'\n'+(o.quantity||1)+' '+(o.booking_unit||'位')+'\n'+o.sessions);cell(row,[o.name,o.phone,o.email,o.line,o.note].join('\n'));cell(row,'NT$ '+o.amount+'\n'+(o.booking_cancelled_at?'預約已取消\n付款紀錄：':'')+(o.payment_status||o.status)+'\n'+(o.trade_no||''));const actions=cell(row,'');refundActions(o,actions);manualMailAction(o,actions);
     if(!o.booking_cancelled_at&&o.status!=='CANCELLED'&&o.cancellation_status!=='REFUNDED'){const b=document.createElement('button');b.textContent='取消預約／釋放名額';b.onclick=()=>run(async()=>{if(!confirm('取消預約並釋放名額？付款與退款紀錄會保留。'))return;await api('cancel-reservation',{id:o.id,confirmed:true,reason:'管理者取消預約'});await orders();});actions.appendChild(b);}
     if(!o.booking_cancelled_at&&['PENDING','FAILED'].includes(o.status)){const b=document.createElement('button');b.textContent='取消未付款訂單';b.onclick=()=>run(async()=>{if(!confirm('取消此未付款訂單並釋放名額？未決交易會被拒絕。'))return;await api('cancel',{id:o.id});await orders();});actions.appendChild(b);}el('rows').appendChild(row);}
   el('older').hidden=j.orders.length<200;el('older').onclick=()=>run(()=>orders(j.orders[j.orders.length-1].created_at,j.orders[j.orders.length-1].id));
@@ -118,3 +118,17 @@ el('mailTest').onclick=async()=>{
 };
 el('mailLogs').onclick=async()=>{try{const j=await api('mail/logs');el('mailResult').textContent=j.records.map(r=>new Date(r.created_at*1000).toLocaleString('zh-TW')+' '+r.action+' '+r.target).join('\n')||'尚無紀錄';}catch(e){el('mailResult').textContent=e.message;}};
 el('logout').addEventListener('click',()=>{el('mailResult').textContent='';});
+
+function manualMailAction(o,actions){
+ if((o.payment_status||o.status)!=='PAID'||o.booking_cancelled_at||(o.cancellation_status&&o.cancellation_status!=='NONE')||!o.email)return;
+ const b=document.createElement('button');b.type='button';b.textContent='寄送預約成功信（Resend）';
+ const status=document.createElement('p');status.setAttribute('role','status');
+ b.onclick=async()=>{
+ const location=prompt('請核對並輸入此訂單實際上課地點（必填）');if(!location?.trim())return;
+ const address=prompt('請核對並輸入此訂單完整上課地址（必填）');if(!address?.trim())return;
+ if(!confirm('確認只寄這一筆正式預約成功信？\n'+o.name+'\n'+o.email+'\n'+o.course+'\n'+o.sessions+'\n'+location+'\n'+address+'\n出席確認暫由官方 LINE 辦理。'))return;
+ b.disabled=true;status.textContent='正在透過 Resend 寄送…';
+ try{const j=await api('mail/manual-send',{id:o.id,confirmed:true,venueConfirmed:true,location,address,expectedEmail:o.email,expectedSessions:o.sessions});const r=j.results[0];status.textContent=({accepted:'Resend 已接受（不等於已送達）',already_accepted:'已接受，不重寄',duplicate_or_pending:'已有寄送紀錄，請先核對',configuration:'Resend 金鑰未設定',rejected:'Resend 拒絕',unconfirmed:'結果未確認，請勿重寄'}[r.state]||r.state)+(r.id?' / '+r.id:'')+(r.diagnostic?' / '+r.diagnostic.code+' '+(r.diagnostic.status||'')+' '+(r.diagnostic.provider||''):'');}
+ catch(e){status.textContent=e.message;}finally{b.disabled=false;}
+ };actions.append(b,status);
+}

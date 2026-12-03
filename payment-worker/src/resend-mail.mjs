@@ -69,6 +69,20 @@ export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  }
  return {results};
  }
+ if(path==='/api/admin/mail/manual-send'){
+ // Explicit per-order operator authorization; no automatic backfill, arbitrary recipient or bulk route.
+ if(typeof d.id!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(d.id))fail('BAD_REQUEST');
+ const location=typeof d.location==='string'?d.location.trim():'',address=typeof d.address==='string'?d.address.trim():'';
+ if(!location||location.length>120||!address||address.length>250||d.venueConfirmed!==true)fail('MISSING_BOOKING_DETAILS');
+ const order=await sql(env.DB,"SELECT * FROM orders WHERE id=? AND status='PAID' AND booking_cancelled_at IS NULL AND (cancellation_status IS NULL OR cancellation_status='NONE')",d.id).first();
+ if(!order)fail('NOT_FOUND');
+ if(!order.email||d.expectedEmail!==order.email)fail('ORDER_STATE_CONFLICT');
+ const kind=templateForCourse(order.course_id);if(!kind)fail('UNKNOWN_TEMPLATE');
+ const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at',order.id).all();
+ if(!slots.results.length||d.expectedSessions!==slots.results.map(s=>s.date+' '+s.time).join('\n'))fail('ORDER_STATE_CONFLICT');
+ const mail=renderReservationMail(kind,{...order,slots:slots.results,location,address},{manual:true});
+ return {results:[{kind,...await deliver(env,'reservation-confirmation-'+order.id,order.email,mail,fetcher)}]};
+ }
  if(path==='/api/admin/mail/send'){
  // No customer emails until real venue and RSVP integration have been verified.
  if(env.RESERVATION_MAIL_ENABLED!=='true')fail('MAIL_DISABLED');
