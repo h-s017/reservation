@@ -35,6 +35,9 @@ export async function createOrder(db,hash,d,contest=false,manual=null){
   try{return await ownedOrder(db,hash);}catch(e){if(e.message!=='NOT_FOUND')throw e;}
   const quantity=d.quantity===undefined?1:d.quantity;
   if(!Number.isInteger(quantity)||quantity<1||quantity>100||(contest&&quantity!==1))fail('BAD_REQUEST');
+  // A legacy form omits this field; only an explicit boolean true records consent.
+  if(d.newsletterOptIn!==undefined&&typeof d.newsletterOptIn!=='boolean')fail('BAD_REQUEST');
+  if(contest&&d.newsletterOptIn===true)fail('BAD_REQUEST');
   const fields={};for(const key of ['name','phone','email','line','note'])fields[key]=typeof d[key]==='string'?d[key].trim():'';
   if(d.website||!fields.name||fields.name.length>50||!/^[0-9+\-() ]{7,20}$/.test(fields.phone)||fields.line.length>50||fields.note.length>800||
     (!contest&&!fields.email)||(fields.email&&(fields.email.length>100||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email))))fail('BAD_REQUEST');
@@ -53,6 +56,9 @@ export async function createOrder(db,hash,d,contest=false,manual=null){
       sql(db,`INSERT INTO orders(id,access_hash,course_id,course,variant,amount,name,phone,email,line,note,status,created_at,hold_until,quantity,unit_price,booking_unit,paid_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,orderId,hash,s.course_id,s.course,s.variant,s.price*quantity,fields.name,fields.phone,fields.email,fields.line,fields.note,manual?(manual.received?'PAID':'LINE_CONFIRMATION'):(contest?'LINE_CONFIRMATION':'PENDING'),timestamp,timestamp+1800,quantity,s.price,s.unit,manual?.received?timestamp:null),
       ...d.slotIds.map(slotId=>sql(db,'INSERT INTO order_slots(order_id,slot_id) VALUES(?,?)',orderId,slotId)),
+      ...(d.newsletterOptIn===true?[sql(db,
+        'INSERT INTO order_newsletter_consents(order_id,consent_version,consent_at) VALUES(?,?,?)',
+        orderId,'course-booking-v1',timestamp)]:[]),
       ...(manual?[sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)',manual.received?'MANUAL_ORDER_RECEIVED':'MANUAL_ORDER_UNPAID',orderId,timestamp)]:[])
     ]);
   }catch(e){
