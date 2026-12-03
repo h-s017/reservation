@@ -31,7 +31,7 @@ export async function listSlots(db,from=new Date().toLocaleDateString('en-CA',{t
     return [slot];
   });
 }
-export async function createOrder(db,hash,d,contest=false,manual=null){
+export async function createOrder(db,hash,d,contest=false,manual=null,ownerNotices=false){
   try{return await ownedOrder(db,hash);}catch(e){if(e.message!=='NOT_FOUND')throw e;}
   const quantity=d.quantity===undefined?1:d.quantity;
   if(!Number.isInteger(quantity)||quantity<1||quantity>100||(contest&&quantity!==1))fail('BAD_REQUEST');
@@ -59,7 +59,8 @@ export async function createOrder(db,hash,d,contest=false,manual=null){
       ...(d.newsletterOptIn===true?[sql(db,
         'INSERT INTO order_newsletter_consents(order_id,consent_version,consent_at) VALUES(?,?,?)',
         orderId,'course-booking-v1',timestamp)]:[]),
-      ...(manual?[sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)',manual.received?'MANUAL_ORDER_RECEIVED':'MANUAL_ORDER_UNPAID',orderId,timestamp)]:[])
+      ...(manual?[sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)',manual.received?'MANUAL_ORDER_RECEIVED':'MANUAL_ORDER_UNPAID',orderId,timestamp)]:[]),
+      ...(ownerNotices&&!manual?[sql(db,'INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)',contest?'OWNER_REG_LINE':'OWNER_REG_PENDING',orderId,timestamp)]:[])
     ]);
   }catch(e){
     // A competing request using the same token may have committed first.
@@ -96,7 +97,7 @@ export async function cancelOrder(db,hash,orderId){
   catch(e){if(String(e).includes('PAYMENT_PENDING'))fail('PAYMENT_PENDING');throw e;}
   const latest=await ownedOrder(db,hash,o.id);if(latest.status!=='CANCELLED')fail('PAYMENT_PENDING');return latest;
 }
-export async function notifyOrder(db,n){
+export async function notifyOrder(db,n,ownerNotices=false){
   const a=await sql(db,'SELECT * FROM payment_attempts WHERE id=?',n.merchantOrderNo).first();
   if(!a)fail('NOT_FOUND');
   const o=await getOrder(db,'id=?',a.order_id);
@@ -108,7 +109,9 @@ export async function notifyOrder(db,n){
     if(!n.tradeNo||a.status!=='PENDING'||o.attempt.id!==a.id||o.status!=='PENDING')fail('PAYMENT_PENDING');
     // One statement atomically sets order, attempt and all permanent records.
     // The trigger refuses conflicting transitions and updates the attempt too.
-    const result=await sql(db,"UPDATE payment_attempts SET status='PAID',trade_no=? WHERE id=? AND status='PENDING'",n.tradeNo,a.id).run();
+    const payment=sql(db,"UPDATE payment_attempts SET status='PAID',trade_no=? WHERE id=? AND status='PENDING'",n.tradeNo,a.id);
+    // Production event and verified payment commit atomically. Replay cannot enqueue twice.
+    const result=ownerNotices?(await db.batch([payment,sql(db,"INSERT INTO admin_audit(action,target,created_at) SELECT 'OWNER_PAYMENT_PAID',?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status='PAID' AND trade_no=?) AND NOT EXISTS(SELECT 1 FROM admin_audit WHERE action='OWNER_PAYMENT_PAID' AND target=?)",o.id,now(),o.id,n.tradeNo,o.id)]))[0]:await payment.run();
     if(!result.meta.changes){const latest=await getOrder(db,'id=?',a.order_id);if(latest.status!=='PAID'||latest.trade_no!==n.tradeNo)fail('TRADE_CONFLICT');}
   }else if(n.status==='FAILED'){
     await sql(db,"UPDATE payment_attempts SET status='FAILED' WHERE id=? AND status='PENDING'",a.id).run();

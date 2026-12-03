@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './db.mjs';
+import {createOrder,startCheckout,notifyOrder} from '../src/orders.mjs';
+import {drainOwnerNotices} from '../src/owner-notices.mjs';
+
+test('production registration and verified payment notices are distinct, private and deduplicated',async()=>{
+ const db=fixture(), env={DB:db,NEWEBPAY_ENV:'production',RESEND_API_KEY:'test-secret-not-real'};
+ db.sqlite.exec("INSERT INTO courses VALUES('course-owner','系列','香氣探索','',1350,5,'位','single',1,1,0,1)");
+ db.sqlite.exec("INSERT INTO slots(id,course_id,date,time,starts_at,capacity) VALUES('owner-slot','course-owner','2099-12-01','14:00–16:00',4100000000,5)");
+ const d={slotIds:['owner-slot'],quantity:1,name:'Private Student',phone:'0912345678',email:'private@example.com',line:'',note:'',website:''};
+ const o=await createOrder(db,'owner-notice-test',d,false,null,true);
+ const repeated=await createOrder(db,'owner-notice-test',d,false,null,true);
+ assert.equal(repeated.id,o.id);
+ const sent=[];
+ const fake=async(url,req)=>{const body=JSON.parse(req.body);assert.deepEqual(body.to,['hanasscent@gmail.com']);assert.ok(!JSON.stringify(body).includes('private@example.com'));assert.ok(!JSON.stringify(body).includes('Private Student'));sent.push({body,key:req.headers['Idempotency-Key']});return {ok:true,status:200,json:async()=>({id:'fake-'+sent.length})};};
+ assert.equal((await drainOwnerNotices({...env,NEWEBPAY_ENV:'test'},fake)).skipped,'nonproduction');
+ assert.equal(sent.length,0);
+ await Promise.all([drainOwnerNotices(env,fake),drainOwnerNotices(env,fake)]);
+ assert.equal(sent.length,1);assert.match(sent[0].body.subject,/新報名/);assert.match(sent[0].body.text,/尚未付款/);
+ const started=await startCheckout(db,'owner-notice-test',o.id);
+ const paid={merchantOrderNo:started.attempt.id,amount:1350,status:'PAID',tradeNo:'OWNER-TEST-TRADE'};
+ await assert.rejects(notifyOrder(db,{...paid,amount:1},true),/AMOUNT_MISMATCH/);
+ await notifyOrder(db,paid,true);await notifyOrder(db,paid,true);
+ await drainOwnerNotices(env,fake);await drainOwnerNotices(env,fake);
+ assert.equal(sent.length,2);assert.match(sent[1].body.subject,/付款成功/);assert.notEqual(sent[0].key,sent[1].key);
+ const historic=await createOrder(db,'historic-order-test',d,false,null,false);
+ await drainOwnerNotices(env,fake);assert.equal(sent.length,2);
+ assert.notEqual(historic.id,o.id);
+});

@@ -1,4 +1,5 @@
 import {rsvpRequest} from './rsvp.mjs';
+import {ownerNoticesEnabled,kickOwnerNotices} from './owner-notices.mjs';
 import {mailAdmin,deliver} from './resend-mail.mjs';
 import {requestOtp,verifyOtp,cleanOtp} from './otp.mjs';
 import {recoverOrder} from './recovery.mjs';
@@ -8,8 +9,8 @@ import {newsletterBridgeConfigured,newsletterOptinAvailable,syncPaidNewsletterCo
 import {checkout,sha256,verifyNotification,verifyAccount,equal} from './newebpay.mjs';
 import {createOrder,ownedOrder,startCheckout,cancelOrder,notifyOrder,listSlots,expireDrafts,adminAction,publicOrder} from './orders.mjs';
 export default {
-  async scheduled(event,env,ctx){ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env),syncPaidNewsletterConsents(env.DB,env),cleanOtp(env.DB)]));},
-  async fetch(request,env){
+  async scheduled(event,env,ctx){kickOwnerNotices(env,ctx);ctx.waitUntil(Promise.all([expireDrafts(env.DB),reconcileExpired(env),syncPaidNewsletterConsents(env.DB,env),cleanOtp(env.DB)]));},
+  async fetch(request,env,ctx){
     const url=new URL(request.url),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     const reply=(data,status=200)=>Response.json(data,{status,headers});
     if(url.pathname==='/rsvp')return rsvpRequest(request,env,(id,mail)=>deliver(env,'rsvp-notify-'+id,'hanasscent@gmail.com',mail,(...args)=>fetch(...args)));
@@ -20,7 +21,7 @@ export default {
     }
     if(['/payment/notify','/payment/account'].includes(url.pathname)&&request.method==='POST'){
       let stage='PARSE';
-      try{const raw=await request.text();if(raw.length>40000)return reply({ok:false},413);const type=request.headers.get('Content-Type')||'';const form=type.toLowerCase().startsWith('multipart/form-data')?await new Response(raw,{headers:{'Content-Type':type}}).formData():new URLSearchParams(raw);if(url.pathname==='/payment/account'){stage='ACCOUNT';await saveAccount(env.DB,await verifyAccount(form,env));return new Response(null,{status:303,headers:{...headers,Location:env.SITE_ORIGIN+'/?payment=return'}});}stage='VERIFY';const notification=await verifyNotification(form,env);stage='UPDATE';await notifyOrder(env.DB,notification);return new Response('SUCCESS',{headers});}
+      try{const raw=await request.text();if(raw.length>40000)return reply({ok:false},413);const type=request.headers.get('Content-Type')||'';const form=type.toLowerCase().startsWith('multipart/form-data')?await new Response(raw,{headers:{'Content-Type':type}}).formData():new URLSearchParams(raw);if(url.pathname==='/payment/account'){stage='ACCOUNT';await saveAccount(env.DB,await verifyAccount(form,env));return new Response(null,{status:303,headers:{...headers,Location:env.SITE_ORIGIN+'/?payment=return'}});}stage='VERIFY';const notification=await verifyNotification(form,env);stage='UPDATE';await notifyOrder(env.DB,notification,ownerNoticesEnabled(env));if(notification.status==='PAID')kickOwnerNotices(env,ctx);return new Response('SUCCESS',{headers});}
       catch(error){const code=['CONFIGURATION','INVALID_NOTIFICATION','NOT_FOUND','AMOUNT_MISMATCH','PAYMENT_PENDING','TRADE_CONFLICT'].includes(error.message)||/^ACCOUNT_(MPG[0-9]{5}|PROVIDER_FAILED|METHOD|BANK|NUMBER|EXPIRY_FORMAT|EXPIRY_DATE|DEADLINE_MISMATCH)$/.test(error.message)?error.message:'PROCESSING_ERROR';try{await env.DB.prepare('INSERT INTO admin_audit(action,target,created_at) VALUES(?,?,?)').bind('NOTIFY_REJECTED',stage+':'+code+':'+(['Error','TypeError','SyntaxError','OperationError'].includes(error.name)?error.name:'OTHER'),Math.floor(Date.now()/1000)).run();}catch(_){}return reply({ok:false,error:'NOTIFICATION_NOT_ACCEPTED'},503);}
     }
     if(url.pathname==='/api/capabilities'&&request.method==='GET'){
@@ -79,7 +80,8 @@ export default {
         if(newsletterOptIn===true&&
           (!newsletterBridgeConfigured(env)||!await newsletterOptinAvailable(env.DB,env)))throw Error('CONFIGURATION');
         order=await createOrder(env.DB,hash,{slotIds,name,phone,email,line,note,website,quantity,
-          newsletterOptIn:newsletterOptIn===true},url.pathname==='/contest');
+          newsletterOptIn:newsletterOptIn===true},url.pathname==='/contest',null,ownerNoticesEnabled(env));
+        kickOwnerNotices(env,ctx);
       }else if(url.pathname==='/orders/status')order=await ownedOrder(env.DB,hash,d.id);
       else if(url.pathname==='/orders/cancel')order=await cancelOrder(env.DB,hash,d.id);
       else if(url.pathname==='/orders/checkout'){
