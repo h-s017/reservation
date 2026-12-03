@@ -78,8 +78,8 @@ export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  if(!order)fail('NOT_FOUND');
  if(!order.email||d.expectedEmail!==order.email)fail('ORDER_STATE_CONFLICT');
  const kind=templateForCourse(order.course_id);if(!kind)fail('UNKNOWN_TEMPLATE');
- const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at',order.id).all();
- if(!slots.results.length||d.expectedSessions!==slots.results.map(s=>s.date+' '+s.time).join('\n'))fail('ORDER_STATE_CONFLICT');
+ const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at,s.id',order.id).all();
+ if(!slots.results.length||d.expectedSessions!==slots.results.map(s=>s.date+' '+s.time).join(' / '))fail('ORDER_STATE_CONFLICT');
  const mail=renderReservationMail(kind,{...order,slots:slots.results,location,address},{manual:true});
  return {results:[{kind,...await deliver(env,'reservation-confirmation-'+order.id,order.email,mail,fetcher)}]};
  }
@@ -98,7 +98,7 @@ export async function mailAdmin(env,path,d,fetcher=(...args)=>fetch(...args)){
  if(rsvp.origin!==env.SITE_ORIGIN||rsvp.username||rsvp.password)fail('CONFIGURATION');
  // RSVP service must independently authenticate the mailbox; ID alone grants no access.
  rsvp.searchParams.set('order',order.id);
- const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at',order.id).all();
+ const slots=await sql(env.DB,'SELECT s.date,s.time FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=? AND os.active=1 ORDER BY s.starts_at,s.id',order.id).all();
  const mail=renderReservationMail(kind,{...order,slots:slots.results,location:venue.location,address:venue.address},{rsvpUrl:rsvp.href});
  return {results:[{kind,...await deliver(env,'reservation-confirmation-'+order.id,order.email,mail,fetcher)}]};
  }

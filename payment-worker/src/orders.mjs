@@ -203,7 +203,7 @@ export async function adminAction(db,path,d){
     const before=Number.isSafeInteger(d.before)?d.before:now()+1,beforeId=typeof d.beforeId==='string'?d.beforeId:'\uffff';
     const rows=await sql(db,`SELECT id,course,variant,name,phone,email,line,note,amount,status,trade_no,created_at,paid_at,quantity,unit_price,booking_unit,cancellation_status,cancellation_reason,refund_reference,refund_requested_at,refunded_at,booking_cancelled_at,booking_cancel_reason,
       CASE WHEN ${archiveState}='ARCHIVE_ORDER' THEN 1 ELSE 0 END AS archived,
-      (SELECT group_concat(s.date||' '||s.time,' / ') FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=o.id) AS sessions
+      (SELECT group_concat(session,' / ') FROM (SELECT s.date||' '||s.time AS session FROM order_slots os JOIN slots s ON s.id=os.slot_id WHERE os.order_id=o.id ORDER BY s.starts_at,s.id)) AS sessions
       FROM orders o WHERE created_at<? OR (created_at=? AND id<?) ORDER BY created_at DESC,id DESC LIMIT 200`,before,before,beforeId).all();return {orders:rows.results.map(o=>({...o,payment_status:o.status,status:o.booking_cancelled_at?'CANCELLED':o.status}))};
   }
   if(path==='/api/admin/slots')return {slots:await listSlots(db,typeof d.from==='string'?d.from:'0000')};
