@@ -1,3 +1,4 @@
+import {mailAdmin} from './resend-mail.mjs';
 import {requestOtp,verifyOtp,cleanOtp} from './otp.mjs';
 import {recoverOrder} from './recovery.mjs';
 import {saveAccount,reconcileExpired} from './atm.mjs';
@@ -54,6 +55,7 @@ export default {
       if(admin){
         if(!env.ADMIN_TOKEN||env.ADMIN_TOKEN.length<32||!equal(token,env.ADMIN_TOKEN))return reply({ok:false,error:'UNAUTHORIZED'},401);
         const raw=await request.text();if(raw.length>10000)return reply({ok:false},413);
+        if(url.pathname.startsWith('/api/admin/mail/'))return reply({ok:true,...await mailAdmin(env,url.pathname,JSON.parse(raw))});
         return reply({ok:true,...await adminAction(env.DB,url.pathname,JSON.parse(raw))});
       }
       if(['/orders/otp/request','/orders/otp/verify'].includes(url.pathname)){
@@ -84,7 +86,7 @@ export default {
       }else return reply({ok:false},404);
       return reply({ok:true,order:publicOrder(order),payment});
     }catch(err){
-      const codes=['BAD_REQUEST','SLOT_FULL','NOT_FOUND','PAYMENT_PENDING','COURSE_UNAVAILABLE','CONFIGURATION','CAPACITY_CONFLICT','PAYMENT_ATTEMPTS_EXHAUSTED','REFUND_STATE_CONFLICT','ORDER_STATE_CONFLICT'];
+      const codes=['BAD_REQUEST','SLOT_FULL','NOT_FOUND','PAYMENT_PENDING','COURSE_UNAVAILABLE','CONFIGURATION','CAPACITY_CONFLICT','PAYMENT_ATTEMPTS_EXHAUSTED','REFUND_STATE_CONFLICT','ORDER_STATE_CONFLICT','MAIL_DISABLED','UNKNOWN_TEMPLATE','MISSING_BOOKING_DETAILS'];
       const error=codes.includes(err.message)?err.message:'SERVICE_UNAVAILABLE';return reply({ok:false,error},['SERVICE_UNAVAILABLE','CONFIGURATION'].includes(error)?503:409);
     }
   }

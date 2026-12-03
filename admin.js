@@ -109,3 +109,12 @@ function refundActions(o,actions){
     await orders();
   });actions.appendChild(b);
 }
+
+el('mailTest').onclick=async()=>{
+ if(!confirm('透過 Resend 寄送選定模板至品牌測試信箱？'))return;
+ const b=el('mailTest');b.disabled=true;
+ try{const j=await api('mail/test',{kind:el('mailKind').value,confirmed:true});el('mailResult').textContent=j.results.map(r=>r.kind+'：'+({accepted:'Resend 已接受',duplicate_or_pending:'已處理或待核對（不重寄）',rejected:'Resend 拒絕',unconfirmed:'結果未確認'}[r.state]||r.state)+(r.id?' / '+r.id:'')).join('\n');}
+ catch(e){el('mailResult').textContent=e.message;}finally{b.disabled=false;}
+};
+el('mailLogs').onclick=async()=>{try{const j=await api('mail/logs');el('mailResult').textContent=j.records.map(r=>new Date(r.created_at*1000).toLocaleString('zh-TW')+' '+r.action+' '+r.target).join('\n')||'尚無紀錄';}catch(e){el('mailResult').textContent=e.message;}};
+el('logout').addEventListener('click',()=>{el('mailResult').textContent='';});
