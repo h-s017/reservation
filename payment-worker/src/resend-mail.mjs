@@ -9,11 +9,14 @@ export async function sendResend(env,to,mail,key,fetcher=(...args)=>fetch(...arg
  if(typeof env.RESEND_API_KEY!=='string'||env.RESEND_API_KEY.length<16)throw diagnostic('CONFIGURATION');
  if(typeof to!=='string'||to.length>100||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))throw diagnostic('BAD_REQUEST');
  let r;
+ // Build standard request options compatible with workerd; avoid AbortSignal.timeout runtime variance.
+ const controller=new AbortController();let timer;
  try{
- // Wrap the native fetch rather than invoking a detached Worker binding.
- r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({from:'HANA SCENT ARTIST <no-reply@auth.hanascent.com>',to:[to],...mail})});
- }catch(e){throw diagnostic(e?.name==='TimeoutError'||e?.name==='AbortError'?'NETWORK_TIMEOUT':e?.name==='TypeError'?'NETWORK_TYPE_ERROR':'NETWORK_ERROR');}
+ timer=setTimeout(()=>controller.abort(),15000);
+ r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'manual',signal:controller.signal,headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({from:'HANA SCENT ARTIST <no-reply@auth.hanascent.com>',to:[to],...mail})});
+ }catch(e){const msg=typeof e?.message==='string'?e.message:'';const code=controller.signal.aborted||e?.name==='TimeoutError'||e?.name==='AbortError'?'NETWORK_TIMEOUT':/illegal invocation/i.test(msg)?'FETCH_BINDING_ERROR':/header|byte|string.*convert/i.test(msg)?'INVALID_REQUEST_HEADER':/redirect/i.test(msg)?'FETCH_REDIRECT_ERROR':/signal|abort/i.test(msg)?'FETCH_SIGNAL_ERROR':/dns|resolve/i.test(msg)?'NETWORK_DNS_ERROR':/tls|certificate|ssl/i.test(msg)?'NETWORK_TLS_ERROR':e?.name==='TypeError'?'NETWORK_TYPE_ERROR':'NETWORK_ERROR';throw diagnostic(code);}finally{if(timer!==undefined)clearTimeout(timer);}
  const status=Number.isInteger(r.status)&&r.status>=100&&r.status<=599?r.status:null;
+ if(status>=300&&status<400)throw diagnostic('HTTP_REDIRECT',status);
  let data;try{data=await r.json();}catch{throw diagnostic(r.ok?'RESPONSE_NOT_JSON':'HTTP_RESPONSE_NOT_JSON',status);}
  if(!r.ok){
  const provider=providerCodes.has(data?.name)?data.name:null;

@@ -51,3 +51,10 @@ test('manual send uses verified paid order, actual venue, LINE and same permanen
  assert.equal((await mailAdmin(e,'/api/admin/mail/manual-send',d,fake)).results[0].state,'accepted');
  assert.equal((await mailAdmin(e,'/api/admin/mail/manual-send',d,fake)).results[0].state,'already_accepted');assert.equal(n,1);
 });
+
+test('portable request signal and redacted detailed TypeError diagnostics',async()=>{
+ const e=env();
+ await assert.rejects(sendResend(e,'test@example.com',{subject:'test',text:'test'},'key',async(url,req)=>{assert.equal(req.redirect,'manual');assert.ok(req.signal instanceof AbortSignal);throw new TypeError('Illegal invocation');}),e=>e.diagnostic.code==='FETCH_BINDING_ERROR');
+ await assert.rejects(sendResend(e,'test@example.com',{subject:'test',text:'test'},'key',async()=>({ok:false,status:302})),e=>e.diagnostic.code==='HTTP_REDIRECT');
+ await assert.rejects(sendResend(e,'test@example.com',{subject:'test',text:'test'},'key',async()=>{throw new TypeError('invalid header secret-value');}),e=>e.diagnostic.code==='INVALID_REQUEST_HEADER'&&!JSON.stringify(e.diagnostic).includes('secret-value'));
+});
