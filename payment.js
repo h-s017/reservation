@@ -132,7 +132,7 @@ function savedPaymentSession(){
 }
 function openOrderLookup(){
   clearTimeout(paymentPoll);paymentSession=savedPaymentSession();
-  $('lookupMessage').textContent=paymentSession?'可使用此分頁保留的訂單紀錄查詢最新狀態。':'此分頁沒有可查詢的訂單紀錄。請回到原報名分頁，或聯繫官方 LINE 協助查詢。';
+  $('lookupMessage').textContent=paymentSession?'可使用此分頁保留的訂單紀錄查詢最新狀態。':'請使用原報名 Email 驗證，即可查詢報名紀錄。';
   resetOtp();$('lookupOrder').hidden=!paymentSession;$('lookupOrder').disabled=false;
   show('Orders');
 }
@@ -169,11 +169,8 @@ async function restorePayment() {
 
 let otpContext=null,otpNextSend=0,otpGeneration=0;
 function resetOtp(){
- otpGeneration++;otpContext=null;$('otpRequestForm').reset();$('otpVerifyForm').reset();$('otpVerifyForm').hidden=true;$('otpResult').hidden=true;$('otpResult').textContent='';$('otpMessage').textContent='驗證碼將寄至原報名信箱，有效期限 5 分鐘。';$('otpMethod').onchange();
+ otpGeneration++;otpContext=null;$('otpRequestForm').reset();$('otpVerifyForm').reset();$('otpVerifyForm').hidden=true;$('otpResult').hidden=true;$('otpResult').textContent='';$('otpMessage').textContent='驗證碼將寄至原報名信箱，有效期限 5 分鐘。';
 }
-$('otpMethod').onchange=()=>{
- const phone=$('otpMethod').value==='phone';$('otpValueLabel').textContent=phone?'原報名手機號碼':'原報名 Email';$('otpValue').type=phone?'tel':'email';$('otpValue').value='';otpGeneration++;otpContext=null;$('otpVerifyForm').hidden=true;$('otpResult').hidden=true;$('otpResult').textContent='';
-};
 $('otpValue').oninput=()=>{otpGeneration++;otpContext=null;$('otpVerifyForm').hidden=true;$('otpResult').hidden=true;$('otpResult').textContent='';};
 async function otpApi(path,data){
  const r=await fetch(C.PAYMENT_API.replace(/\/$/,'')+path,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(data)});
@@ -183,8 +180,8 @@ $('otpRequestForm').onsubmit=async e=>{
  e.preventDefault();const msg=$('otpMessage'),btn=$('otpSend');
  if(Date.now()<otpNextSend){msg.textContent='請間隔 60 秒後再取得驗證碼。';return;}
  const generation=++otpGeneration;otpContext=null;$('otpVerifyForm').hidden=true;$('otpResult').hidden=true;$('otpResult').textContent='';btn.disabled=true;
- const data={method:$('otpMethod').value,value:$('otpValue').value.trim()};
- try{const j=await otpApi('/orders/otp/request',data);if(generation!==otpGeneration)return;otpContext={...data,challenge:j.challenge};otpNextSend=Date.now()+60000;$('otpVerifyForm').hidden=false;$('otpCode').value='';msg.textContent='若資料符合，驗證碼將寄至原報名信箱。若未收到或手機綁定多個信箱，請改用 Email 或聯繫官方 LINE。';}
+ const data={method:'email',value:$('otpValue').value.trim()};
+ try{const j=await otpApi('/orders/otp/request',data);if(generation!==otpGeneration)return;otpContext={...data,challenge:j.challenge};otpNextSend=Date.now()+60000;$('otpVerifyForm').hidden=false;$('otpCode').value='';msg.textContent='若資料符合，驗證碼將寄至原報名信箱。若未收到，請確認 Email 或垃圾郵件匣，亦可聯繫官方 LINE。';}
  catch(e){if(generation===otpGeneration)msg.textContent=e.message;}finally{btn.disabled=false;}
 };
 $('otpVerifyForm').onsubmit=async e=>{
