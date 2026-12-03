@@ -1,9 +1,7 @@
 import {sql} from './orders.mjs';
 import {equal} from './newebpay.mjs';
 const emailNorm=v=>String(v||'').trim().toLowerCase();
-const phoneNorm=v=>String(v||'').replace(/[+() -]/g,'').replace(/^886(?=9\d{8}$)/,'0');
 const emailOK=v=>v.length<=100&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-const phoneSQL="replace(replace(replace(replace(replace(phone,'+',''),' ',''),'-',''),'(',''),')','')";
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
 async function mac(key,value){
  const e=new TextEncoder(),k=await crypto.subtle.importKey('raw',e.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
@@ -14,20 +12,14 @@ const randomCode=()=>{let a=new Uint32Array(1);do{crypto.getRandomValues(a)}whil
 const fail=()=>{throw Error('NOT_FOUND')};
 export async function requestOtp(env,d,ip,now=Math.floor(Date.now()/1000),send=fetch){
  const secret=keyFor(env),db=env.DB;
- if(!ip||typeof d?.value!=='string'||d.value.length>120||!['email','phone'].includes(d.method))fail();
- const value=d.method==='email'?emailNorm(d.value):phoneNorm(d.value);
- if(d.method==='email'?!emailOK(value):!/^09\d{8}$/.test(value))fail();
+ if(!ip||typeof d?.value!=='string'||d.value.length>120||d.method!=='email')fail();
+ const value=emailNorm(d.value);
+ if(!emailOK(value))fail();
  const ipKey=await mac(secret,'ip:'+ip),inputKey=await mac(secret,'input:'+d.method+':'+value);
  const budget=await sql(db,"INSERT INTO admin_audit(action,target,created_at) SELECT 'OTP_REQUEST',?,? WHERE (SELECT COUNT(*) FROM admin_audit WHERE action='OTP_REQUEST' AND created_at>? AND substr(target,1,64)=?)<10 AND (SELECT COUNT(*) FROM admin_audit WHERE action='OTP_REQUEST' AND created_at>? AND substr(target,66,64)=?)<3 AND NOT EXISTS(SELECT 1 FROM admin_audit WHERE action='OTP_REQUEST' AND created_at>? AND substr(target,66,64)=?)",ipKey+':'+inputKey,now,now-900,ipKey,now-900,inputKey,now-60,inputKey).run();
  if(budget.meta.changes!==1)throw Error('RATE_LIMIT');
- let recipient='';
- if(d.method==='email'){
-  const row=await sql(db,"SELECT email FROM orders WHERE lower(trim(email))=? LIMIT 1",value).first();
-  if(row)recipient=emailNorm(row.email);
- }else{
-  const rows=await sql(db,"SELECT DISTINCT lower(trim(email)) AS email FROM orders WHERE ("+phoneSQL+"=? OR "+phoneSQL+"=?) AND trim(email)<>'' LIMIT 2",value,'886'+value.slice(1)).all();
-  if(rows.results.length===1)recipient=rows.results[0].email;
- }
+ const match=await sql(db,"SELECT email FROM orders WHERE lower(trim(email))=? LIMIT 1",value).first();
+ const recipient=emailNorm(match?.email);
  const challenge=hex(crypto.getRandomValues(new Uint8Array(24))),code=randomCode();
  if(!emailOK(recipient))return {challenge};
  const recipientKey=await mac(secret,'recipient:'+recipient);
@@ -44,6 +36,7 @@ export async function requestOtp(env,d,ip,now=Math.floor(Date.now()/1000),send=f
 }
 export async function verifyOtp(env,d,ip,now=Math.floor(Date.now()/1000)){
  const secret=keyFor(env),db=env.DB;
+ if(d?.method!=='email'||typeof d.value!=='string'||!emailOK(emailNorm(d.value)))fail();
  if(!ip||typeof d?.challenge!=='string'||typeof d.code!=='string'||!/^[a-f0-9]{48}$/.test(d.challenge)||!/^\d{6}$/.test(d.code))fail();
  const challenge=d.challenge,ipKey=await mac(secret,'verify-ip:'+ip);
  const budget=await sql(db,"INSERT INTO admin_audit(action,target,created_at) SELECT 'OTP_ATTEMPT',?,? WHERE (SELECT COUNT(*) FROM admin_audit WHERE action='OTP_ATTEMPT' AND created_at>? AND substr(target,1,64)=?)<20 AND (SELECT COUNT(*) FROM admin_audit WHERE action='OTP_ATTEMPT' AND created_at>? AND substr(target,66,48)=?)<5",ipKey+':'+challenge,now,now-900,ipKey,now-300,challenge).run();
@@ -55,14 +48,8 @@ export async function verifyOtp(env,d,ip,now=Math.floor(Date.now()/1000)){
  if(used.meta.changes!==1)fail();
  const recipientKey=row.target.split(':')[2];
  // Resolve the verified mailbox using the original lookup identifier, never another mailbox.
- if(typeof d.value!=='string'||d.value.length>120||!['email','phone'].includes(d.method))fail();
- const value=d.method==='email'?emailNorm(d.value):phoneNorm(d.value);
- let recipient=value;
- if(d.method==='phone'){
- if(!/^09\d{8}$/.test(value))fail();
- const rows=await sql(db,"SELECT DISTINCT lower(trim(email)) AS email FROM orders WHERE ("+phoneSQL+"=? OR "+phoneSQL+"=?) AND trim(email)<>'' LIMIT 2",value,'886'+value.slice(1)).all();
- if(rows.results.length!==1)fail();recipient=rows.results[0].email;
- }
+ if(typeof d.value!=='string'||d.value.length>120||d.method!=='email')fail();
+ const recipient=emailNorm(d.value);
  if(!emailOK(recipient)||!equal(recipientKey,await mac(secret,'recipient:'+recipient)))fail();
  const rows=await sql(db,"SELECT id,status,course,variant,amount,quantity,unit_price,booking_unit,booking_cancelled_at,cancellation_status FROM orders WHERE lower(trim(email))=? ORDER BY created_at DESC,id DESC LIMIT 200",recipient).all();
  const orders=[];

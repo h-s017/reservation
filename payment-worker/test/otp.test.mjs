@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import {fixture} from './db.mjs';
 import {createOrder} from '../src/orders.mjs';
 import {requestOtp,verifyOtp,cleanOtp} from '../src/otp.mjs';
-test('OTP email or phone, no order id, no contact exposure, expiry, replay and ambiguous phone',async()=>{
+test('Email-only OTP, no order id, no contact exposure, expiry, replay and phone rejection',async()=>{
  const db=fixture(8),env={DB:db,RESEND_API_KEY:'test-only-secret-not-real'};
  const payload={slotIds:['s'],quantity:1,name:'Test',phone:'0912345678',email:'test@example.com',line:'',note:'',website:''};
  const a=await createOrder(db,'a',payload,false,{received:true});
  const b=await createOrder(db,'b',{...payload,phone:'0987654321'},false,{received:true});
  let code,recipient,sends=0;
  const send=async(url,req)=>{assert.equal(url,'https://api.resend.com/emails');const body=JSON.parse(req.body);code=body.text.match(/\d{6}/)[0];recipient=body.to[0];sends++;return {ok:true};};
- const input={method:'phone',value:'0912-345-678'};
+ const input={method:'email',value:'test@example.com'};
+ await assert.rejects(requestOtp(env,{method:'phone',value:'0912345678'},'192.0.2.1',999,send),/NOT_FOUND/);
  const ch=await requestOtp(env,input,'192.0.2.1',1000,send);
  assert.equal(recipient,'test@example.com');assert.equal(sends,1);
  await assert.rejects(verifyOtp(env,{...input,...ch,code:code==='000000'?'111111':'000000'},'192.0.2.1',1001),/NOT_FOUND/);
@@ -22,7 +23,8 @@ test('OTP email or phone, no order id, no contact exposure, expiry, replay and a
  const next=await requestOtp(env,email,'192.0.2.1',1100,send);
  await assert.rejects(verifyOtp(env,{...email,...next,code},'192.0.2.1',1400),/NOT_FOUND/);
  await createOrder(db,'c',{...payload,email:'other@example.com'},false,{received:true});
- const ambiguous=await requestOtp(env,input,'192.0.2.1',2000,send);
- assert.equal(sends,2);assert.match(ambiguous.challenge,/^[a-f0-9]{48}$/);
+ await assert.rejects(requestOtp(env,{method:'phone',value:'0912345678'},'192.0.2.1',2000,send),/NOT_FOUND/);
+ await assert.rejects(verifyOtp(env,{method:'phone',value:'0912345678',...next,code},'192.0.2.1',1101),/NOT_FOUND/);
+ assert.equal(sends,2);
  await cleanOtp(db,90000);assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM admin_audit WHERE action LIKE 'OTP_%'").get().n,0);
 });
