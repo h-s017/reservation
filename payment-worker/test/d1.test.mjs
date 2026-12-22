@@ -4,8 +4,8 @@ test('D1 catalogue preserves every website price and extra blocked dates',()=>{
   const db=database(true),html=readFileSync(new URL('../../index.html',import.meta.url),'utf8');
   const courses=vm.runInNewContext(html.match(/const C=([\s\S]*?);\s*let S=/)[0].replace(/;\s*let S=$/,'; C.COURSES'));
   for(const [i,c] of courses.entries()){
-    const row=db.sqlite.prepare('SELECT course,price,enabled FROM courses WHERE id=?').get('course-'+String(i+1).padStart(2,'0'));
-    assert.equal(row.course,c.course);assert.equal(row.price,c.price);assert.equal(row.enabled,c.hidden?0:1);
+    const row=db.sqlite.prepare('SELECT course,variant,price,enabled FROM courses WHERE id=?').get(c.id||'course-'+String(i+1).padStart(2,'0'));
+    assert.equal(row.course,c.course);if(c.id)assert.equal(row.variant,c.variant||'');assert.equal(row.price,c.price);assert.equal(row.enabled,c.hidden?0:1);
   }
   assert.ok(db.sqlite.prepare("SELECT date FROM closed_dates WHERE date='2026-11-22'").get());
 });
@@ -47,4 +47,14 @@ test('admin auth protects data; ReturnURL does not change orders; no config mean
 test('admin cannot reduce capacity below held seats; closing a date blocks new bookings',async()=>{
   const db=fixture();await createOrder(db,hash,data);await createOrder(db,'b'.repeat(64),data);await assert.rejects(adminAction(db,'/api/admin/slot',{id:'s',status:'OPEN',capacity:1}),/CAPACITY_CONFLICT/);
   await adminAction(db,'/api/admin/date',{date:'2099-12-01',closed:true});await assert.rejects(createOrder(db,'c'.repeat(64),{...data,slotIds:['a','b']}),/SLOT_FULL/);
+});
+
+test('30ml practice plan has its own catalogue and mirrored sessions without changing existing bookings',()=>{
+  const db=database(true),sql=readFileSync(new URL('../migrations/0014_practice_30ml.sql',import.meta.url),'utf8');
+  const plan=db.sqlite.prepare("SELECT * FROM courses WHERE id='practice-30ml'").get();
+  assert.equal(plan.price,1350);assert.equal(plan.variant,'Standard Work｜30ml 基本瓶器');
+  const rows=db.sqlite.prepare("SELECT n.id,n.time,n.capacity,n.status,n.booked,s.time old_time,s.capacity old_capacity,s.status old_status FROM slots n JOIN slots s ON n.id='practice30-'||s.id WHERE n.course_id='practice-30ml'").all();
+  assert.ok(rows.length>0);
+  for(const r of rows){assert.equal(r.time,r.old_time);assert.equal(r.capacity,r.old_capacity);assert.equal(r.status,r.old_status);assert.equal(r.booked,0);}
+  db.sqlite.exec(sql);assert.equal(db.sqlite.prepare("SELECT count(*) n FROM slots WHERE course_id='practice-30ml'").get().n,rows.length);
 });

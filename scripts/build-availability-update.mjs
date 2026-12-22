@@ -12,7 +12,7 @@ const blocked=new Set([...c.CLOSED_DATES,...rules.blockedDates]);
 for(const date of blocked)lines.push(`INSERT INTO closed_dates(date,reason) VALUES(${q(date)},'既有禁約日期') ON CONFLICT(date) DO NOTHING;`);
 lines.push("DELETE FROM closed_dates WHERE date='2026-11-15' AND reason='既有禁約日期';");
 const desired=new Map();
-for(const [i,course] of c.COURSES.entries())for(let d=new Date('2026-10-01T00:00:00Z');d<=new Date(c.END+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+1)){
+for(const [i,course] of c.COURSES.filter(course=>!course.id).entries())for(let d=new Date('2026-10-01T00:00:00Z');d<=new Date(c.END+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+1)){
  const ds=d.toISOString().slice(0,10),dow=d.getUTCDay();
  if(blocked.has(ds)||c.CLOSED.includes(dow)||!c.W.includes(dow)||(course.startDate&&ds<course.startDate)||(course.endDate&&ds>course.endDate)||!vm.runInContext(`courseAllowedOnDate(${JSON.stringify(course)},${q(ds)})`,ctx))continue;
  const times=vm.runInContext(`timesFor(${JSON.stringify(course)},${q(ds)},${dow})`,ctx);
