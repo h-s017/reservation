@@ -159,7 +159,19 @@ function show(n){document.querySelectorAll('section').forEach(s=>s.classList.rem
 function requiredSlots(c){return Number(c&&c.requiredSlots||0)}
 function maxSlots(c){return Number(c&&c.max||requiredSlots(c)||8)}
 function validateSlots(){if(!S.course)return false;const req=requiredSlots(S.course);if(req&&S.slots.length!==req){alert('請選擇完整 '+req+' 個時段後再進入下一步。\n'+(S.course.slotNotice||'')+'\n目前已選擇 '+S.slots.length+' 個時段。');return false}if(!S.slots.length){alert('請先選擇日期與時段。');return false}return true}
-function init(){renderSeries();initHomeCalendar();document.querySelectorAll('[data-back]').forEach(b=>b.onclick=()=>show(+b.dataset.back));$('toStep4').onclick=()=>{if(!validateSlots())return;S.course.contest?renderContestConfirm():renderRegistration();show(4)};$('submitBtn').onclick=submitPayment;loadSlots();restorePayment()}
+function init(){renderSeries();initHomeCalendar();document.querySelectorAll('[data-back]').forEach(b=>b.onclick=()=>show(+b.dataset.back));$('toStep4').onclick=()=>{if(!validateSlots())return;S.course.contest?renderContestConfirm():renderRegistration();show(4)};$('submitBtn').onclick=submitPayment;loadSlots();restorePayment().then(openPracticeLink)}
+function openPracticeLink(){
+  const params=new URLSearchParams(location.search);
+  if(params.has('payment')||params.has('orders')||!$('step1').classList.contains('show'))return;
+  const key=params.get('practice');
+  const variants=new Map([['basic','Basic Lab｜配方練習'],['mini','Mini Work｜10ml 基本瓶器'],['full','Full Work｜50ml 基本瓶器'],['candle','Candle Work｜蠟燭']]);
+  if(key!=='all'&&!variants.has(key))return;
+  const courses=C.COURSES.filter(c=>!c.hidden&&c.course==='Vol. 0｜氣味自修室');
+  const course=key==='all'?courses[0]:courses.find(c=>c.variant===variants.get(key));
+  if(!course)return;
+  S.series=course.series;setFlow(false);$('seriesSummary').innerHTML='<b>'+esc(S.series)+'</b>';renderCourses();
+  if(key==='all')show(2);else chooseCourse(course);
+}
 function setFlow(contest){document.body.classList.toggle('contest-flow',contest);const labels=contest?['大賽','報名','日期','LINE']:S.series==='心村限定｜Helori 香氣探索所'?['系列','容量','日期','人數結帳','付款']:['系列','課程','日期','資料','確認'];document.querySelectorAll('.step-label').forEach((el,i)=>el.textContent=labels[i]||'')}
 function renderSeries(){const map=[...new Map(C.COURSES.filter(c=>!c.hidden).map(c=>[c.series,c])).values()];$('seriesMenu').innerHTML=map.map(c=>`<button class="option" data-series="${esc(c.series)}"><div class="rowline"><div><div class="name">${c.contest?'<span class="open-call">OPEN CALL</span>':''}${esc(c.series)}</div><div class="meta">${esc(c.en||'')}</div>${c.seriesNote?'<div class="meta">'+esc(c.seriesNote)+'</div>':''}</div><div class="mark">選擇</div></div></button>`).join('');document.querySelectorAll('[data-series]').forEach(b=>b.onclick=()=>{S.series=b.dataset.series;window.HanaReservationAnalytics?.record('reservation_series_select');S.course=null;S.date='';S.slots=[];setFlow(!!C.COURSES.find(c=>c.series===S.series&&c.contest));$('seriesSummary').innerHTML='<b>'+esc(S.series)+'</b>';renderCourses();show(2)})}
 function chooseCourse(c){window.HanaReservationAnalytics?.record('reservation_course_select');S.course=c;S.date='';S.slots=[];view=new Date(Math.max(new Date((c.startDate||C.START).slice(0,10)).getTime(),new Date(C.START).getTime()));$('toStep4').textContent=c.contest?'下一步：前往 LINE 確認':'下一步：填寫報名資料';$('courseSummary').innerHTML=summaryHtml();renderCalendar();show(3)}
