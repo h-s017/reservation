@@ -1,0 +1,47 @@
+name: D1 production migration
+on:
+  workflow_dispatch:
+    inputs:
+      migration:
+        description: Approved migration file
+        required: true
+        type: choice
+        options:
+          - 0014_practice_30ml.sql
+      mode:
+        description: Check only (default) or apply to production
+        required: true
+        type: choice
+        default: check
+        options:
+          - check
+          - apply
+      confirmation:
+        description: "For apply, type APPLY 0014_practice_30ml.sql"
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: hana-d1-production-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: d1-production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run offline safety checks
+        run: python3 scripts/d1-production-migration.py --self-test
+      - name: Check or apply approved migration
+        env:
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_MIGRATION: ${{ inputs.migration }}
+          D1_MODE: ${{ inputs.mode }}
+          D1_CONFIRMATION: ${{ inputs.confirmation }}
+        run: python3 scripts/d1-production-migration.py
